@@ -3,8 +3,8 @@ import asyncio
 from base_agent.agent.agent import StateMachine
 from base_agent.bus.bus_message import AskAgentCommand
 from base_agent.bus.event_bus import EventBus
-from base_agent.workers.llm.model_adapter import ModelWorker
-from base_agent.workers.log.logger_worker import LoggerWorker
+from base_agent.workers.react.llm.model_adapter import ModelWorker
+from base_agent.workers.react.log.logger_worker import LoggerWorker
 
 
 async def main() -> None:

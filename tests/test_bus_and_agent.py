@@ -24,8 +24,8 @@ from base_agent.bus.bus_message import (
     StateTransition,
 )
 from base_agent.bus.event_bus import EventBus
-from base_agent.workers.llm.model_adapter import ModelTimeoutError, ModelWorker
-from base_agent.workers.log.logger_worker import LoggerWorker
+from base_agent.workers.react.llm.model_adapter import ModelTimeoutError, ModelWorker
+from base_agent.workers.react.log.logger_worker import LoggerWorker
 
 TIMEOUT = 5.0
 
