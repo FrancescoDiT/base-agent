@@ -1,7 +1,14 @@
 """Behavioural tests for the active input workers and the interactive main."""
 
 import asyncio
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
 import threading
+import time
 import unittest
 from collections.abc import Callable
 
@@ -168,6 +175,47 @@ class KeyboardDrivesAgentTests(InputTestCase):
         self.assertIsInstance(busy.error, AgentBusyError)
         self.assertEqual(self.answers(), ["Simulated result for: 'first'"])
         self.assertEqual(self.machine.state_name, "IDLE")
+
+
+class InteractiveMainTests(unittest.TestCase):
+    def spawn(self) -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-m", "base_agent.main"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        def reap() -> None:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate()
+
+        self.addCleanup(reap)
+        return proc
+
+    def test_piped_input_runs_the_turn_and_exits_on_eof(self) -> None:
+        proc = self.spawn()
+        out, err = proc.communicate(b"typed on stdin\n", timeout=TIMEOUT)
+        self.assertEqual(proc.returncode, 0, err.decode())
+        text = out.decode()
+        answer = "Simulated result for: 'typed on stdin'"
+        self.assertIn(answer, text)  # the typed line, not a hard-coded query, drove the turn
+        self.assertLess(text.index(answer), text.index("[MAIN] Final agent state: IDLE"))
+
+    def test_ctrl_c_at_the_prompt_exits_promptly(self) -> None:
+        proc = self.spawn()
+        assert proc.stdout is not None
+        buf = b""
+        deadline = time.monotonic() + TIMEOUT
+        # wait for the prompt, i.e. the reader is blocked in input(); "-> " is the logger's arrow
+        while not re.search(rb"(?<!-)> ", buf):
+            remaining = deadline - time.monotonic()
+            self.assertGreater(remaining, 0, f"prompt never shown: {buf!r}")
+            if select.select([proc.stdout], [], [], remaining)[0]:
+                buf += os.read(proc.stdout.fileno(), 4096)
+        proc.send_signal(signal.SIGINT)  # stdin stays open: no line will ever arrive
+        proc.wait(timeout=TIMEOUT)  # TimeoutExpired = shutdown is waiting for the reader thread
 
 
 if __name__ == "__main__":
