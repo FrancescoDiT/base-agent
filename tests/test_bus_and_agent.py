@@ -8,7 +8,9 @@ import contextlib
 import io
 import unittest
 from dataclasses import dataclass
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
+
+import openai
 
 from base_agent.agent.agent import StateMachine
 from base_agent.agent.conversation import new_conversation
@@ -27,6 +29,7 @@ from base_agent.bus.bus_message import (
 from base_agent.bus.event_bus import EventBus
 from base_agent.workers.react.llm.model_adapter import ModelTimeoutError, ModelWorker
 from base_agent.workers.react.log.logger_worker import LoggerWorker
+from tests.fake_openai import FakeOpenAIServer
 
 TIMEOUT = 5.0
 
@@ -43,6 +46,10 @@ class CustomMessage(BusMessage):
 
 class BusTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        self.server = FakeOpenAIServer()
+        self.addCleanup(self.server.close)
+        self.client = self.server.client()
+        self.addAsyncCleanup(self.client.close)
         self.bus = EventBus()
         self.seen: list[BusMessage] = []
         self.bus_task: asyncio.Task[None] | None = None
@@ -86,7 +93,7 @@ class SubscriptionTests(BusTestCase):
     async def test_components_subscribe_exactly_once(self) -> None:
         LoggerWorker(self.bus)
         StateMachine(self.bus, new_conversation())
-        ModelWorker(self.bus)
+        ModelWorker(self.bus, self.client)
         counts = {t.__name__: len(h) for t, h in self.bus._subscribers.items()}
         self.assertEqual(
             counts,
@@ -108,7 +115,7 @@ class SubscriptionTests(BusTestCase):
     async def test_every_message_reaches_each_component_once(self) -> None:
         self.bus.subscribe(BusMessage, self._record)
         StateMachine(self.bus, new_conversation())
-        ModelWorker(self.bus, step_delay=0.01)
+        ModelWorker(self.bus, self.client)
         self.run_bus()
         await self.bus.publish(AskAgentCommand(query="q"))
         await self.settle()
@@ -235,7 +242,8 @@ class AgentFlowTests(BusTestCase):
         await super().asyncSetUp()
         self.bus.subscribe(BusMessage, self._record)  # sees everything, like the logger
         self.machine = StateMachine(self.bus, new_conversation())
-        self.model = ModelWorker(self.bus, step_delay=0.3)
+        self.server.delay = 0.3
+        self.model = ModelWorker(self.bus, self.client)
 
     async def test_happy_path_trajectory(self) -> None:
         self.run_bus()
@@ -263,11 +271,12 @@ class AgentFlowTests(BusTestCase):
     async def test_model_failure_returns_to_idle(self) -> None:
         self.run_bus()
         await self.machine.start()
-        self.model._generate = AsyncMock(side_effect=RuntimeError("model down"))
+        self.server.status = 500
         await self.bus.publish(AskAgentCommand(query="q"))
         await self.settle()
         (error,) = self.of(ErrorMessage)
-        self.assertEqual(str(error.error), "model down")
+        self.assertIsInstance(error.error, openai.InternalServerError)
+        self.assertIn("model down", str(error.error))
         self.assertIsNotNone(error.request_id)
         self.assertEqual(self.machine.state_name, "IDLE")
         self.assertEqual(self.of(AnswerGenerated), [])
@@ -363,7 +372,7 @@ class AgentFlowTests(BusTestCase):
             await self.machine.transition_to(MagicMock(spec=MachineState))
 
     async def test_sequential_turns(self) -> None:
-        self.model._step_delay = 0.01
+        self.server.delay = 0
         self.run_bus()
         await self.machine.start()
         for q in ("a", "b", "c"):
@@ -400,14 +409,14 @@ class LoggerTests(BusTestCase):
     async def test_logger_prints_one_line_per_message_and_shows_errors(self) -> None:
         LoggerWorker(self.bus)
         machine = StateMachine(self.bus, new_conversation())
-        model = ModelWorker(self.bus, step_delay=0.01)
+        ModelWorker(self.bus, self.client)
         self.run_bus()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             await machine.start()
             await self.bus.publish(AskAgentCommand(query="q"))
             await self.settle()
-            model._generate = AsyncMock(side_effect=RuntimeError("model down"))
+            self.server.status = 500
             await self.bus.publish(AskAgentCommand(query="q2"))
             await self.settle()
         lines = out.getvalue().strip().splitlines()

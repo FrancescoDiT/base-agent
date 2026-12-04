@@ -21,6 +21,7 @@ from base_agent.workers.active_worker import ActiveWorker
 from base_agent.workers.input.keyboard_input_worker import KeyboardInputWorker
 from base_agent.workers.react.llm.model_adapter import ModelWorker
 from base_agent.workers.worker import Worker
+from tests.fake_openai import FakeOpenAIServer
 
 TIMEOUT = 5.0
 
@@ -156,7 +157,12 @@ class KeyboardDrivesAgentTests(InputTestCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.machine = StateMachine(self.bus, new_conversation())
-        ModelWorker(self.bus, step_delay=0.3)
+        server = FakeOpenAIServer()
+        server.delay = 0.3
+        self.addCleanup(server.close)
+        client = server.client()
+        self.addAsyncCleanup(client.close)
+        ModelWorker(self.bus, client)
         await self.machine.start()
 
     def answers(self) -> list[str]:
@@ -165,7 +171,7 @@ class KeyboardDrivesAgentTests(InputTestCase):
     async def test_typed_line_runs_a_turn(self) -> None:
         await asyncio.wait_for(KeyboardInputWorker(self.bus, read_line=scripted("a")).run(), TIMEOUT)
         await self.settle()
-        self.assertEqual(self.answers(), ["Simulated result for: 'a'"])
+        self.assertEqual(self.answers(), ["Echo: a"])
         self.assertEqual(self.machine.state_name, "IDLE")
 
     async def test_line_typed_while_busy_is_rejected_by_the_machine(self) -> None:
@@ -174,17 +180,22 @@ class KeyboardDrivesAgentTests(InputTestCase):
         self.assertEqual(self.queries(), ["first", "second"])  # the worker published both
         (busy,) = [m for m in self.seen if isinstance(m, ErrorMessage)]
         self.assertIsInstance(busy.error, AgentBusyError)
-        self.assertEqual(self.answers(), ["Simulated result for: 'first'"])
+        self.assertEqual(self.answers(), ["Echo: first"])
         self.assertEqual(self.machine.state_name, "IDLE")
 
 
 class InteractiveMainTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = FakeOpenAIServer()
+        self.addCleanup(self.server.close)
+
     def spawn(self) -> subprocess.Popen[bytes]:
         proc = subprocess.Popen(
             [sys.executable, "-B", "-m", "base_agent.main"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=os.environ | {"OPENAI_API_KEY": "test-key", "OPENAI_BASE_URL": self.server.base_url},
         )
 
         def reap() -> None:
@@ -200,7 +211,7 @@ class InteractiveMainTests(unittest.TestCase):
         out, err = proc.communicate(b"typed on stdin\n", timeout=TIMEOUT)
         self.assertEqual(proc.returncode, 0, err.decode())
         text = out.decode()
-        answer = "Simulated result for: 'typed on stdin'"
+        answer = "Echo: typed on stdin"
         self.assertIn(answer, text)  # the typed line, not a hard-coded query, drove the turn
         self.assertLess(text.index(answer), text.index("[MAIN] Final agent state: IDLE"))
 

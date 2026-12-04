@@ -1,5 +1,7 @@
 import asyncio
 
+from openai import AsyncOpenAI
+
 from base_agent.agent.agent import StateMachine
 from base_agent.agent.conversation import new_conversation
 from base_agent.bus.event_bus import EventBus
@@ -9,10 +11,12 @@ from base_agent.workers.react.log.logger_worker import LoggerWorker
 
 
 async def main() -> None:
+    # OPENAI_API_KEY (and optionally OPENAI_BASE_URL) come from the environment. Built first, so a missing key stops the program before the prompt is shown.
+    client = AsyncOpenAI()
     bus = EventBus()
     conversation = new_conversation()  # the single chat history of the process, shared by reference with every state
     machine = StateMachine(bus, conversation)
-    ModelWorker(bus)
+    ModelWorker(bus, client)
     LoggerWorker(bus)  # prints the whole trajectory: states, commands, events and errors
     keyboard = KeyboardInputWorker(bus)
 
@@ -32,6 +36,7 @@ async def main() -> None:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await client.close()
 
 
 def cli() -> None:
