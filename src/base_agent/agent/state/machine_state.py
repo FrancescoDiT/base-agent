@@ -15,6 +15,8 @@ class MachineState(ABC):
 
     def __init__(self, context: "StateMachine") -> None:
         self.context = context
+        # the single chat history of the process, shared by reference
+        self.conversation = context.conversation
 
     async def on_enter(self, previous: str | None) -> None:
         """Executed when entering the state: publishes the StateTransition that makes the

@@ -1,6 +1,7 @@
 import asyncio
 
 from base_agent.agent.agent import StateMachine
+from base_agent.agent.conversation import new_conversation
 from base_agent.bus.event_bus import EventBus
 from base_agent.workers.input.keyboard_input_worker import KeyboardInputWorker
 from base_agent.workers.react.llm.model_adapter import ModelWorker
@@ -9,7 +10,8 @@ from base_agent.workers.react.log.logger_worker import LoggerWorker
 
 async def main() -> None:
     bus = EventBus()
-    machine = StateMachine(bus)
+    conversation = new_conversation()  # the single chat history of the process, shared by reference with every state
+    machine = StateMachine(bus, conversation)
     ModelWorker(bus)
     LoggerWorker(bus)  # prints the whole trajectory: states, commands, events and errors
     keyboard = KeyboardInputWorker(bus)

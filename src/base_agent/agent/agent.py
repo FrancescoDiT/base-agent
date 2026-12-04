@@ -1,5 +1,6 @@
 import asyncio
 
+from base_agent.agent.conversation import Conversation
 from base_agent.agent.state import IdleState, MachineState
 from base_agent.bus.bus_message import (
     AnswerGenerated,
@@ -11,8 +12,10 @@ from base_agent.bus.event_bus import EventBus
 
 
 class StateMachine:
-    def __init__(self, bus: EventBus) -> None:
+    def __init__(self, bus: EventBus, conversation: Conversation) -> None:
         self._bus = bus
+        # stored before the first state is built: MachineState reads it in its constructor
+        self._conversation = conversation
         # Every access to _state goes through this lock (Run-to-Completion): the bus
         # dispatches each message in its own task, so handlers do run concurrently.
         self._lock = asyncio.Lock()
@@ -26,6 +29,10 @@ class StateMachine:
     @property
     def state_name(self) -> str:
         return self._state.name
+
+    @property
+    def conversation(self) -> Conversation:
+        return self._conversation
 
     # starts the state machine execution from the IdleState; safe to call more than once
     async def start(self) -> None:

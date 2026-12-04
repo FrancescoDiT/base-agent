@@ -7,7 +7,9 @@ authors = [
     { name = "Francesco Di Tullio" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "openai>=3.63.0",
+]
 
 [project.scripts]
 base-agent = "base_agent:main"

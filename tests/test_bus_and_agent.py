@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock
 
 from base_agent.agent.agent import StateMachine
+from base_agent.agent.conversation import new_conversation
 from base_agent.agent.state import AgentBusyError, MachineState
 from base_agent.bus.bus_message import (
     AnswerGenerated,
@@ -84,7 +85,7 @@ class SubscriptionTests(BusTestCase):
 
     async def test_components_subscribe_exactly_once(self) -> None:
         LoggerWorker(self.bus)
-        StateMachine(self.bus)
+        StateMachine(self.bus, new_conversation())
         ModelWorker(self.bus)
         counts = {t.__name__: len(h) for t, h in self.bus._subscribers.items()}
         self.assertEqual(
@@ -99,14 +100,14 @@ class SubscriptionTests(BusTestCase):
         )
 
     async def test_building_a_component_twice_does_not_duplicate_deliveries(self) -> None:
-        machine = StateMachine(self.bus)
+        machine = StateMachine(self.bus, new_conversation())
         # re-registering the very same bound method is idempotent
         self.bus.subscribe(AskAgentCommand, machine._on_bus_message)
         self.assertEqual(len(self.bus._subscribers[AskAgentCommand]), 1)
 
     async def test_every_message_reaches_each_component_once(self) -> None:
         self.bus.subscribe(BusMessage, self._record)
-        StateMachine(self.bus)
+        StateMachine(self.bus, new_conversation())
         ModelWorker(self.bus, step_delay=0.01)
         self.run_bus()
         await self.bus.publish(AskAgentCommand(query="q"))
@@ -195,7 +196,7 @@ class ErrorHandlingTests(BusTestCase):
         self.bus.subscribe(CallModelCommand, boom)
         self.bus.subscribe(ErrorMessage, self._record)
         self.run_bus()
-        await self.bus.publish(CallModelCommand(query="q", request_id="r1"))
+        await self.bus.publish(CallModelCommand(query="q", request_id="r1", messages=()))
         await self.settle()
         (error,) = self.of(ErrorMessage)
         self.assertEqual(error.request_id, "r1")
@@ -233,7 +234,7 @@ class AgentFlowTests(BusTestCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.bus.subscribe(BusMessage, self._record)  # sees everything, like the logger
-        self.machine = StateMachine(self.bus)
+        self.machine = StateMachine(self.bus, new_conversation())
         self.model = ModelWorker(self.bus, step_delay=0.3)
 
     async def test_happy_path_trajectory(self) -> None:
@@ -381,7 +382,7 @@ class LoggerTests(BusTestCase):
         err = ErrorMessage(source="src", error=ValueError("bad"), trigger=CallModelCommand, request_id="r1")
         cases = [
             (AskAgentCommand(query="q"), "COMMAND  AskAgent"),
-            (CallModelCommand(query="q", request_id="r1"), "COMMAND  CallModel"),
+            (CallModelCommand(query="q", request_id="r1", messages=()), "COMMAND  CallModel"),
             (QuerySubmitted(query="q", request_id="r1"), "EVENT    QuerySubmitted"),
             (AnswerGenerated(answer="a", request_id="r1"), "EVENT    AnswerGenerated"),
             (StateTransition(from_state=None, to_state="IDLE"), "STATE    (start) -> IDLE"),
@@ -398,7 +399,7 @@ class LoggerTests(BusTestCase):
 
     async def test_logger_prints_one_line_per_message_and_shows_errors(self) -> None:
         LoggerWorker(self.bus)
-        machine = StateMachine(self.bus)
+        machine = StateMachine(self.bus, new_conversation())
         model = ModelWorker(self.bus, step_delay=0.01)
         self.run_bus()
         out = io.StringIO()

@@ -1,6 +1,8 @@
 import time
 from dataclasses import dataclass, field
 
+from openai.types.chat import ChatCompletionMessageParam
+
 
 @dataclass(frozen=True, slots=True)
 class BusMessage:
@@ -30,6 +32,9 @@ class AskAgentCommand(Command):
 class CallModelCommand(Command):
     query: str
     request_id: str
+    # Snapshot taken by the state that owns the turn (history + the new user message): the
+    # worker only reads it.
+    messages: tuple[ChatCompletionMessageParam, ...]
 
 
 @dataclass(frozen=True, slots=True)

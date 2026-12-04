@@ -2,6 +2,8 @@ from functools import singledispatchmethod
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from openai.types.chat import ChatCompletionAssistantMessageParam, ChatCompletionUserMessageParam
+
 from base_agent.agent.state.machine_state import MachineState
 from base_agent.bus.bus_message import (
     AnswerGenerated,
@@ -26,6 +28,7 @@ class ReasoningState(MachineState):
     def __init__(self, context: "StateMachine", query: str) -> None:
         super().__init__(context)
         self.query = query
+        self._question: ChatCompletionUserMessageParam = {"role": "user", "content": query}
         # Correlates QuerySubmitted -> CallModelCommand -> AnswerGenerated / ErrorMessage.
         # Without it, a late reply of an aborted turn would close the current one.
         self.request_id = str(uuid4())
@@ -34,7 +37,15 @@ class ReasoningState(MachineState):
         await super().on_enter(previous)  # StateTransition first
         # Notify observers that the query was accepted, then invoke the worker
         await self.context.publish(QuerySubmitted(query=self.query, request_id=self.request_id))
-        await self.context.publish(CallModelCommand(query=self.query, request_id=self.request_id))
+        # A snapshot: the shared list does not grow yet. The question is recorded only once
+        # the turn succeeds, so a failed turn leaves no dangling user message in the history.
+        await self.context.publish(
+            CallModelCommand(
+                query=self.query,
+                request_id=self.request_id,
+                messages=(*self.conversation["messages"], self._question),
+            )
+        )
 
     @singledispatchmethod
     async def handle_event(self, msg: BusMessage) -> None:
@@ -56,6 +67,8 @@ class ReasoningState(MachineState):
     async def _(self, msg: AnswerGenerated) -> None:
         if msg.request_id != self.request_id:
             return  # reply of another turn: not ours
+        answer: ChatCompletionAssistantMessageParam = {"role": "assistant", "content": msg.answer}
+        self.conversation["messages"].extend([self._question, answer])
         from base_agent.agent.state.idle_state import IdleState
 
         await self.context.transition_to(IdleState(self.context))
