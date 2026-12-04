@@ -12,6 +12,7 @@ from base_agent.bus.bus_message import (
     Event,
     QuerySubmitted,
     StateTransition,
+    Trajectory,
 )
 from base_agent.bus.event_bus import EventBus
 from base_agent.workers.worker import Worker
@@ -20,6 +21,10 @@ from base_agent.workers.worker import Worker
 def _clip(text: str, limit: int = 80) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _opt(value: object) -> str:
+    return "-" if value is None else str(value)
 
 
 def _row(kind: str, name: str, detail: str = "") -> str:
@@ -69,7 +74,18 @@ class LoggerWorker(Worker[BusMessage]):
 
     @_render.register
     def _(self, msg: AnswerGenerated) -> str:
-        return _row("EVENT", "AnswerGenerated", f"#{msg.request_id} answer={_clip(msg.answer)!r}")
+        # the answer is the chat output the user reads: printed in full, never clipped
+        return _row("EVENT", "AnswerGenerated", f"#{msg.request_id} answer={msg.answer}")
+
+    @_render.register
+    def _(self, msg: Trajectory) -> str:
+        return _row(
+            "STEP",
+            "Trajectory",
+            f"#{msg.request_id} step={msg.step} model={msg.model} messages={msg.sent_messages} "
+            f"tokens={_opt(msg.prompt_tokens)}(cached {_opt(msg.cached_tokens)})->{_opt(msg.completion_tokens)} "
+            f"cost={_opt(msg.cost_usd)} {msg.latency_s:.3f}s",
+        )
 
     @_render.register
     def _(self, msg: StateTransition) -> str:

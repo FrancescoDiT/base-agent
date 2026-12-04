@@ -121,8 +121,8 @@ class SubscriptionTests(BusTestCase):
         await self.settle()
         ids = [id(m) for m in self.seen]
         self.assertEqual(len(ids), len(set(ids)), f"duplicated delivery: {[type(m).__name__ for m in self.seen]}")
-        # Ask, 3x StateTransition, QuerySubmitted, CallModel, Answer
-        self.assertEqual(len(self.seen), 7)
+        # Ask, 3x StateTransition, QuerySubmitted, CallModel, Trajectory, Answer
+        self.assertEqual(len(self.seen), 8)
 
     async def test_routes_are_invalidated_by_subscribe(self) -> None:
         self.run_bus()
@@ -420,8 +420,8 @@ class LoggerTests(BusTestCase):
             await self.bus.publish(AskAgentCommand(query="q2"))
             await self.settle()
         lines = out.getvalue().strip().splitlines()
-        # turn 1: Ask, 3x State, Query, CallModel, Answer; turn 2: Ask, 2x State, Query, CallModel, Error
-        self.assertEqual(len(lines), 7 + 6)
+        # turn 1: Ask, 3x State, Query, CallModel, Trajectory, Answer; turn 2: Ask, 2x State, Query, CallModel, Error
+        self.assertEqual(len(lines), 8 + 6)
         self.assertTrue(any("ERROR" in line and "model down" in line for line in lines))
 
 

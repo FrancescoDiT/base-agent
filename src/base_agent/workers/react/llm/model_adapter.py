@@ -1,10 +1,11 @@
 import asyncio
+import time
 from typing import Final
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletion
 
-from base_agent.bus.bus_message import AnswerGenerated, CallModelCommand
+from base_agent.bus.bus_message import AnswerGenerated, CallModelCommand, Trajectory
 from base_agent.bus.event_bus import EventBus
 from base_agent.workers.worker import Worker
 
@@ -44,6 +45,7 @@ class ModelWorker(Worker[CallModelCommand]):
     # ErrorMessage carrying the request_id of the failed command (it is a Command), the
     # StateMachine leaves REASONING because of it, and the logger prints it.
     async def _handle(self, msg: CallModelCommand) -> None:
+        started = time.monotonic()
         try:
             async with asyncio.timeout(self._call_timeout) as scope:
                 response = await self._complete(msg)
@@ -52,6 +54,9 @@ class ModelWorker(Worker[CallModelCommand]):
                 raise  # a timeout of the model client itself, not ours
             # a model that never replies would leave the turn in REASONING forever
             raise ModelTimeoutError(f"no reply within {self._call_timeout}s") from None
+
+        # published before the empty-answer check: a call that returns nothing is still traced
+        await self._bus.publish(self._trajectory(msg, response, time.monotonic() - started))
 
         content = response.choices[0].message.content
         if not content or not content.strip():
@@ -65,4 +70,19 @@ class ModelWorker(Worker[CallModelCommand]):
             model=self._model,
             messages=list(msg.messages),
             max_completion_tokens=self._max_completion_tokens,
+        )
+
+    def _trajectory(self, msg: CallModelCommand, response: ChatCompletion, latency_s: float) -> Trajectory:
+        usage = response.usage
+        details = usage.prompt_tokens_details if usage is not None else None
+        return Trajectory(
+            request_id=msg.request_id,
+            step=1,  # one model call per turn for now
+            model=response.model,  # what the API actually served
+            sent_messages=len(msg.messages),
+            latency_s=latency_s,
+            prompt_tokens=usage.prompt_tokens if usage is not None else None,
+            cached_tokens=details.cached_tokens if details is not None else None,
+            completion_tokens=usage.completion_tokens if usage is not None else None,
+            cost_usd=(response.model_extra or {}).get("cost_usd"),
         )

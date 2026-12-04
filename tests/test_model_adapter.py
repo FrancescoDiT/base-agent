@@ -10,10 +10,18 @@ import unittest
 
 from base_agent.agent.agent import StateMachine
 from base_agent.agent.conversation import SYSTEM_PROMPT, new_conversation
-from base_agent.bus.bus_message import AnswerGenerated, AskAgentCommand, BusMessage, CallModelCommand, ErrorMessage
+from base_agent.bus.bus_message import (
+    AnswerGenerated,
+    AskAgentCommand,
+    BusMessage,
+    CallModelCommand,
+    ErrorMessage,
+    Trajectory,
+)
 from base_agent.bus.event_bus import EventBus
 from base_agent.workers.react.llm.model_adapter import MAX_COMPLETION_TOKENS, MODEL, EmptyAnswerError, ModelWorker
-from tests.fake_openai import FakeOpenAIServer
+from base_agent.workers.react.log.logger_worker import LoggerWorker
+from tests.fake_openai import USAGE, FakeOpenAIServer
 
 TIMEOUT = 5.0
 SYSTEM = {"role": "system", "content": SYSTEM_PROMPT}
@@ -104,6 +112,75 @@ class ModelAdapterTests(ModelTestCase):
                 self.assertEqual(self.of(AnswerGenerated), [])
                 self.assertEqual(self.machine.state_name, "IDLE")
         self.assertEqual(self.conversation["messages"], [SYSTEM])
+
+
+class TrajectoryTests(ModelTestCase):
+    async def test_one_trajectory_per_call_with_usage_and_cost(self) -> None:
+        self.server.usage = USAGE | {"prompt_tokens_details": {"cached_tokens": 16}}
+        self.server.extra = {"cost_usd": 0.0001}
+        await self.ask("q")
+        (step,) = self.of(Trajectory)
+        self.assertEqual(step.request_id, self.of(CallModelCommand)[0].request_id)
+        self.assertEqual((step.step, step.model, step.sent_messages), (1, MODEL, 2))
+        self.assertEqual((step.prompt_tokens, step.cached_tokens, step.completion_tokens), (25, 16, 9))
+        self.assertEqual(step.cost_usd, 0.0001)
+        self.assertGreaterEqual(step.latency_s, 0)
+
+    async def test_the_trajectory_precedes_the_answer(self) -> None:
+        await self.ask("q")
+        order = [type(m).__name__ for m in self.seen]
+        self.assertLess(order.index("Trajectory"), order.index("AnswerGenerated"))
+
+    async def test_a_call_with_an_empty_answer_is_still_traced(self) -> None:
+        self.server.content = ""
+        await self.ask("q")
+        self.assertEqual(len(self.of(Trajectory)), 1)
+        self.assertIsInstance(self.of(ErrorMessage)[0].error, EmptyAnswerError)
+
+    async def test_missing_usage_and_cost_become_none(self) -> None:
+        self.server.usage = None
+        await self.ask("q")
+        (step,) = self.of(Trajectory)
+        self.assertEqual((step.prompt_tokens, step.cached_tokens, step.completion_tokens, step.cost_usd), (None,) * 4)
+
+    async def test_only_the_logger_listens_to_trajectory(self) -> None:
+        bus = EventBus()
+        StateMachine(bus, new_conversation())
+        ModelWorker(bus, self.client)
+        logger = LoggerWorker(bus)
+        self.assertEqual(bus._handlers_for(Trajectory), (logger._handle,))
+
+
+class TrajectoryLoggerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.logger = LoggerWorker(EventBus())
+
+    def test_trajectory_row(self) -> None:
+        step = Trajectory(
+            request_id="r1",
+            step=1,
+            model="gpt-4o-mini",
+            sent_messages=3,
+            latency_s=0.4567,
+            prompt_tokens=25,
+            cached_tokens=16,
+            completion_tokens=9,
+            cost_usd=0.0001,
+        )
+        self.assertEqual(
+            self.logger._render(step),
+            "STEP     Trajectory       #r1 step=1 model=gpt-4o-mini messages=3 "
+            "tokens=25(cached 16)->9 cost=0.0001 0.457s",
+        )
+
+    def test_trajectory_row_without_usage(self) -> None:
+        step = Trajectory(request_id="r1", step=1, model="m", sent_messages=1, latency_s=0.0)
+        self.assertIn("tokens=-(cached -)->- cost=-", self.logger._render(step))
+
+    def test_the_answer_is_printed_in_full(self) -> None:
+        long = "word " * 40 + "\nsecond line"
+        row = self.logger._render(AnswerGenerated(answer=long, request_id="r1"))
+        self.assertEqual(row, f"EVENT    AnswerGenerated  #r1 answer={long}")
 
 
 class CliChatTests(unittest.TestCase):

@@ -56,6 +56,22 @@ class StateTransition(Event):
     to_state: str
 
 
+# One per model call (a reasoning step of the model adapter). Only the logger listens to it.
+# The usage fields are None when the provider does not report them; cached_tokens is the part
+# of the prompt that OpenAI served from its prompt cache (the KV cache).
+@dataclass(frozen=True, slots=True)
+class Trajectory(Event):
+    request_id: str
+    step: int
+    model: str
+    sent_messages: int
+    latency_s: float
+    prompt_tokens: int | None = None
+    cached_tokens: int | None = None
+    completion_tokens: int | None = None
+    cost_usd: float | None = None
+
+
 # The only way errors travel on the bus. It is neither an Event (something that happened in
 # the domain) nor a Command (an order), hence a direct BusMessage. Default priority 0, so an
 # error overtakes the traffic still queued.
