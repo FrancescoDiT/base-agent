@@ -15,10 +15,15 @@ from collections.abc import Callable
 from base_agent.agent.agent import StateMachine
 from base_agent.agent.conversation import new_conversation
 from base_agent.agent.state import AgentBusyError
-from base_agent.bus.bus_message import AnswerGenerated, AskAgentCommand, BusMessage, ErrorMessage
+from base_agent.bus.bus_message import (
+    AnswerGenerated,
+    AskAgentCommand,
+    BusMessage,
+    ErrorMessage,
+)
 from base_agent.bus.event_bus import EventBus
+from base_agent.workers.act.input.keyboard_input_worker import KeyboardInputWorker
 from base_agent.workers.active_worker import ActiveWorker
-from base_agent.workers.input.keyboard_input_worker import KeyboardInputWorker
 from base_agent.workers.react.llm.model_adapter import ModelWorker
 from base_agent.workers.worker import Worker
 from tests.fake_openai import FakeOpenAIServer
