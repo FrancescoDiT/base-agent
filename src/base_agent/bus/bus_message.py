@@ -1,84 +1,68 @@
+"""The bus vocabulary every agent shares: the message kinds and ErrorMessage.
+
+An agent defines its own messages (see base_agent.agent.messages) by subclassing these kinds.
+All messages are frozen, slotted dataclasses: once published, nobody can change them.
+"""
+
 import time
 from dataclasses import dataclass, field
+from enum import IntEnum
 
-from openai.types.chat import ChatCompletionMessageParam
+
+class Priority(IntEnum):
+    """Dequeue order of the bus: lower values leave the queue first."""
+
+    HIGH = 0
+    NORMAL = 10
 
 
 @dataclass(frozen=True, slots=True)
 class BusMessage:
-    # Inherited by Events and Commands
+    # time.monotonic() at creation: good for latencies inside one process, it is not a wall clock
     timestamp: float = field(default_factory=time.monotonic, kw_only=True)
-    priority: int = field(default=10, kw_only=True)  # 0 = [PRIO], 10 = standard
+    priority: int = field(default=Priority.NORMAL, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
 class Event(BusMessage):
-    pass
+    """Something that happened. Any number of subscribers may observe it."""
 
 
 @dataclass(frozen=True, slots=True)
 class Command(BusMessage):
-    pass
+    """An order. Its executor is a handler subscribed to a Command subclass; a handler subscribed
+    to Command itself, or to BusMessage, only observes it. A Command that nobody executes is
+    reported on the bus as an UnroutedCommandError."""
 
 
 @dataclass(frozen=True, slots=True)
-class AskAgentCommand(Command):
-    query: str
-
-
-# request_id correlates every message of one turn (QuerySubmitted -> CallModelCommand ->
-# AnswerGenerated / ErrorMessage), so the StateMachine can discard late or foreign replies.
-@dataclass(frozen=True, slots=True)
-class CallModelCommand(Command):
-    query: str
-    request_id: str
-    # Snapshot taken by the state that owns the turn (history + the new user message): the
-    # worker only reads it.
-    messages: tuple[ChatCompletionMessageParam, ...]
+class AgentCommand(Command):
+    """A request addressed to the agent itself (for example a typed query). Only the state machine
+    executes it, and the current state decides whether it is allowed."""
 
 
 @dataclass(frozen=True, slots=True)
-class QuerySubmitted(Event):
-    query: str
-    request_id: str
+class TurnEvent(Event):
+    """An event that belongs to one turn of the agent. The state machine delivers it only to the
+    state that owns that turn, so a late reply of an old turn can never close the current one."""
+
+    request_id: str = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
-class AnswerGenerated(Event):
-    answer: str
-    request_id: str
+class TurnCommand(Command):
+    """An order issued for one turn. When its executor fails, the failure ends that turn."""
+
+    request_id: str = field(kw_only=True)
 
 
-# Published by every state from on_enter: it is what makes the agent trajectory readable.
-@dataclass(frozen=True, slots=True)
-class StateTransition(Event):
-    from_state: str | None  # None on the very first entry
-    to_state: str
-
-
-# One per model call (a reasoning step of the model adapter). Only the logger listens to it.
-# The usage fields are None when the provider does not report them; cached_tokens is the part
-# of the prompt that OpenAI served from its prompt cache (the KV cache).
-@dataclass(frozen=True, slots=True)
-class Trajectory(Event):
-    request_id: str
-    step: int
-    model: str
-    sent_messages: int
-    latency_s: float
-    prompt_tokens: int | None = None
-    cached_tokens: int | None = None
-    completion_tokens: int | None = None
-    cost_usd: float | None = None
-
-
-# The only way errors travel on the bus. It is neither an Event (something that happened in
-# the domain) nor a Command (an order), hence a direct BusMessage. Default priority 0, so an
-# error overtakes the traffic still queued.
 @dataclass(frozen=True, slots=True)
 class ErrorMessage(BusMessage):
-    source: str  # component that failed (handler qualname, state name, ...)
+    """The only way failures travel on the bus. Neither an Event nor a Command, and published with
+    HIGH priority so that it overtakes the traffic still queued."""
+
+    source: str  # the component that failed (handler qualname, state name, ...)
     error: Exception
     trigger: type[BusMessage] | None = None  # type of the message being handled when it failed
-    request_id: str | None = None  # set only when the failure belongs to a specific turn
-    priority: int = field(default=0, kw_only=True)
+    request_id: str | None = None  # set only when the failure ends a specific turn
+    priority: int = field(default=Priority.HIGH, kw_only=True)

@@ -1,7 +1,6 @@
-import asyncio
-
-
 def main() -> None:
-    from base_agent.main import main as _async_main
+    """Console-script target (base-agent = "base_agent:main"). The import is deferred so that
+    importing a subpackage such as base_agent.bus does not load the whole application."""
+    from base_agent.app import cli
 
-    asyncio.run(_async_main())
+    cli()

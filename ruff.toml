@@ -1,0 +1,6 @@
+target-version = "py314"
+line-length = 120
+
+[lint]
+# defaults (E4, E7, E9, F) plus import order, pyupgrade, bugbear, blind except, asyncio and Ruff's own rules
+extend-select = ["E", "W", "I", "UP", "B", "BLE", "ASYNC", "RUF", "SIM", "PIE", "PERF"]
